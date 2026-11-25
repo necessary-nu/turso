@@ -435,3 +435,68 @@ expect {
     3600000000000
 }
 
+
+# A time value holds the years -9999 to 9999.
+test time_range_ends {
+    SELECT time_fmt_iso(time_date(-9999, 1, 1));
+    SELECT time_fmt_iso(time_date(9999, 12, 31, 23, 59, 59, 999999999));
+    SELECT time_fmt_iso(time_date(10001, -23, 1));
+}
+expect {
+    -9999-01-01T00:00:00Z
+    9999-12-31T23:59:59.999999999Z
+    9999-01-01T00:00:00Z
+}
+
+# More days than the range has on one side of the Unix epoch.
+test time_long_durations {
+    SELECT time_fmt_iso(time_date(1, 4, 3000000));
+    SELECT time_fmt_iso(time_add_date(time_date(-9999, 1, 1), 0, 0, 7000000));
+    SELECT time_fmt_iso(time_add_date(time_date(9999, 12, 31), 0, 0, -7300000));
+}
+expect {
+    8214-12-20T00:00:00Z
+    9166-05-09T00:00:00Z
+    -9987-04-11T00:00:00Z
+}
+
+test time_out_of_range_is_null {
+    SELECT time_date(10000, 1, 1) IS NULL;
+    SELECT time_date(-9999, 1, 1, 0, 0, 0, -1) IS NULL;
+    SELECT time_add(time_date(9999, 12, 31, 23, 59, 59, 999999999), 1) IS NULL;
+}
+expect {
+    1
+    1
+    1
+}
+
+test time_add_date_out_of_range {
+    SELECT time_add_date(time_date(9999, 12, 31), 0, 0, 1);
+}
+expect error {
+    time creation error
+}
+
+test time_blob_after_year_9999 {
+    SELECT time_fmt_iso(x'01000000497786388000000000');
+}
+expect error {
+    invalid datetime format
+}
+
+# There are no leap seconds: second 60 is read as second 59, and a blob with
+# a second or more of nanoseconds is rejected.
+test time_leap_second {
+    SELECT time_fmt_iso(time_parse('2016-12-31T23:59:60Z'));
+}
+expect {
+    2016-12-31T23:59:59Z
+}
+
+test time_blob_leap_second {
+    SELECT time_fmt_iso(x'010000000E7791F6FF3B9ACA00');
+}
+expect error {
+    invalid datetime format
+}

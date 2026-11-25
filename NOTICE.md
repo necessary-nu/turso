@@ -73,6 +73,11 @@ This project depends on pastey, distributed by the pastey authors:
 * License: licenses/core/pastey-mit-license.md (MIT License)
 * Homepage: https://github.com/AS1100K/pastey
 
+This project depends on jiff, distributed by Andrew Gallant:
+
+* License: licenses/core/jiff-mit-license.md (MIT License)
+* Homepage: https://github.com/BurntSushi/jiff
+
 This project depends on tantivy-common, distributed by the Tantivy project authors:
 
 * License: licenses/core/tantivy-common-mit-license.md (MIT License)
