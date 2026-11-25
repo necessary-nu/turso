@@ -485,13 +485,28 @@ expect error {
     invalid datetime format
 }
 
-# There are no leap seconds: second 60 is read as second 59, and a blob with
-# a second or more of nanoseconds is rejected.
-test time_leap_second {
-    SELECT time_fmt_iso(time_parse('2016-12-31T23:59:60Z'));
+# There are no leap seconds. As in the SQLite date and time functions,
+# second 60 is rejected, and so is a blob with a second or more of
+# nanoseconds.
+test time_parse_leap_second_rfc3339 {
+    SELECT time_parse('2016-12-31T23:59:60Z');
 }
-expect {
-    2016-12-31T23:59:59Z
+expect error {
+    error parsing datetime string
+}
+
+test time_parse_leap_second_datetime {
+    SELECT time_parse('2016-12-31 23:59:60');
+}
+expect error {
+    error parsing datetime string
+}
+
+test time_parse_leap_second_time {
+    SELECT time_parse('23:59:60');
+}
+expect error {
+    error parsing datetime string
 }
 
 test time_blob_leap_second {
