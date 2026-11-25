@@ -160,7 +160,7 @@ INSERT INTO Y (t) VALUES (time_to_nano(time_now()));
 ```
 </Info>
 
-A time value holds a UTC time from `-9999-01-01T00:00:00Z` to `9999-12-31T23:59:59.999999999Z`. There are no leap seconds: `time_parse` reads second 60 as second 59. When a result is outside this range, `time_date`, `make_date`, `make_timestamp` and `time_add` return NULL, and the other functions return an error. A time BLOB outside this range, or with one second or more in its nanoseconds field, is an error.
+A time value holds a UTC time from `-9999-01-01T00:00:00Z` to `9999-12-31T23:59:59.999999999Z`. There are no leap seconds: `time_parse` rejects second 60, as the SQLite date and time functions do. When a result is outside this range, `time_date`, `make_date`, `make_timestamp` and `time_add` return NULL, and the other functions return an error. A time BLOB outside this range, or with one second or more in its nanoseconds field, is an error.
 
 ### Key Functions
 

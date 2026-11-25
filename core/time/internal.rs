@@ -222,13 +222,14 @@ impl Time {
     }
 
     /// Reads RFC 3339 text, `YYYY-MM-DD HH:MM:SS`, `YYYY-MM-DD` or
-    /// `HH:MM:SS`. A time without a date is on 0001-01-01.
+    /// `HH:MM:SS`. A time without a date is on 0001-01-01. Second 60, a leap
+    /// second, is an error, as in the SQLite date and time functions.
     pub fn parse(text: &str) -> Option<Self> {
         if let Some(utc) = parse_rfc3339(text) {
             return Some(Self::from_datetime(utc));
         }
         if let Ok(dt) = DateTime::strptime("%Y-%m-%d %H:%M:%S", text) {
-            return Some(Self::from_datetime(dt));
+            return (!is_second_60(text)).then(|| Self::from_datetime(dt));
         }
         if let Ok(date) = civil::Date::strptime("%Y-%m-%d", text) {
             return Some(Self::from_datetime(
@@ -236,6 +237,9 @@ impl Time {
             ));
         }
         let time = civil::Time::strptime("%H:%M:%S", text).ok()?;
+        if is_second_60(text) {
+            return None;
+        }
         Some(Self::from_datetime(civil::date(1, 1, 1).to_datetime(time)))
     }
 
@@ -623,9 +627,9 @@ fn add_months(dt: DateTime, months: i64) -> Option<DateTime> {
 
 /// Reads `YYYY-MM-DDTHH:MM:SS[.fraction](Z|+HH:MM|-HH:MM)`, the date and time
 /// of RFC 3339. The `T` may also be `t` or a space, and the `Z` may be `z`.
-/// Digits of the fraction after the ninth are ignored. A leap second, second
-/// 60, is read as second 59, because `DateTime` has no leap seconds. Returns
-/// the date and time in UTC.
+/// Digits of the fraction after the ninth are ignored. Second 60, a leap
+/// second, is not read, because `DateTime` has no leap seconds. Returns the
+/// date and time in UTC.
 fn parse_rfc3339(text: &str) -> Option<DateTime> {
     let bytes = text.as_bytes();
     let number = |start: usize, len: usize| -> Option<i64> {
@@ -706,11 +710,21 @@ fn parse_rfc3339(text: &str) -> Option<DateTime> {
         day.try_into().ok()?,
         hour.try_into().ok()?,
         minute.try_into().ok()?,
-        second.min(59).try_into().ok()?,
+        second.try_into().ok()?,
         nanosecond.try_into().ok()?,
     )
     .ok()?;
     local.checked_sub(SignedDuration::from_secs(offset)).ok()
+}
+
+/// Whether the seconds of text that `strptime` read with a format ending in
+/// `:%S` are 60. `strptime` reads second 60 as 59, so its result cannot tell.
+/// The seconds are the field after the last colon, which `%S` reads after
+/// any whitespace.
+fn is_second_60(text: &str) -> bool {
+    text.rsplit(':')
+        .next()
+        .is_some_and(|seconds| seconds.trim_start() == "60")
 }
 
 /// Writes the date as `YYYY-MM-DD`. A negative year is written with its sign
@@ -889,11 +903,8 @@ mod tests {
         assert_eq!(parse("2011-11-18t19:26:35.666777888+03:30"), utc);
         assert_eq!(parse("2011-11-18 12:26:35.6667778889-03:30"), utc);
         assert_eq!(parse("2011-11-18T12:26:35.666777888\u{2212}03:30"), utc);
-        assert_eq!(
-            parse("2016-12-31T23:59:60z"),
-            Some("2016-12-31T23:59:59Z".to_string())
-        );
         for bad in [
+            "2016-12-31T23:59:60Z",
             "2011-11-18T15:56:35",
             "2011-11-18T15:56:35.Z",
             "2011-11-18T15:56:35+24:00",
@@ -905,6 +916,28 @@ mod tests {
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn parse_rejects_second_60() {
+        let parse = |text| Time::parse(text).map(|t| t.fmt_iso(0).unwrap());
+        for leap in [
+            "2016-12-31T23:59:60Z",
+            "2016-12-31 23:59:60",
+            "2016-12-31 23:59: 60",
+            "23:59:60",
+        ] {
+            assert_eq!(parse(leap), None, "{leap}");
+        }
+        assert_eq!(
+            parse("2016-12-31 23:59:59"),
+            Some("2016-12-31T23:59:59Z".to_string())
+        );
+        assert_eq!(
+            parse("2060-06-06 06:06:06"),
+            Some("2060-06-06T06:06:06Z".to_string())
+        );
+        assert_eq!(parse("6:6:6"), Some("0001-01-01T06:06:06Z".to_string()));
     }
 
     #[test]
