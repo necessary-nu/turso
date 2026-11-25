@@ -5,7 +5,9 @@ use crate::pg_type::{
     built_in_type_named, lookup_type_name, regtype_text, type_input, NamedTypeKind,
 };
 use crate::settings::{find_parameter, Parameter, SettingScope};
-use chrono::{DateTime, NaiveDateTime};
+use jiff::civil::{self, Date, DateTime};
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Span, Timestamp};
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
@@ -212,7 +214,6 @@ fn check_date_trunc_types(types: &[String]) -> Result<()> {
 /// is computed like timestamp. The type of `time` is checked when the
 /// statement is compiled.
 fn exec_timestamp_plus_interval(args: &[Register]) -> Result<Value> {
-    use chrono::Datelike;
     let (args, types) = args.split_at(args.len() / 2);
     let time_type = types[0].get_value().to_string();
     // The function can be called by name with any arguments, and a value
@@ -240,8 +241,7 @@ fn exec_timestamp_plus_interval(args: &[Register]) -> Result<Value> {
             "adding an interval to the {time_type} value \"{text}\" is not supported"
         ))
     };
-    let time =
-        NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f").map_err(|_| unreadable())?;
+    let time = DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", text).map_err(|_| unreadable())?;
     let sum = add_interval(time, months, days, micros)
         .filter(|sum| (1..=9999).contains(&sum.year()))
         .ok_or_else(|| {
@@ -255,19 +255,24 @@ fn exec_timestamp_plus_interval(args: &[Register]) -> Result<Value> {
 }
 
 /// `time` plus `months`, then `days`, then `micros`, as PostgreSQL's
-/// timestamp_pl_interval adds them, or None if a step leaves chrono's range.
+/// timestamp_pl_interval adds them, or None if the time after the months or
+/// the result is outside the range of DateTime, the years -9999 to 9999.
 /// Adding months clamps the day to the last day of the target month, as
 /// PostgreSQL does.
-fn add_interval(time: NaiveDateTime, months: i64, days: i64, micros: i64) -> Option<NaiveDateTime> {
-    use chrono::{Duration, Months};
-    let month_count = Months::new(u32::try_from(months.unsigned_abs()).ok()?);
-    let time = if months >= 0 {
-        time.checked_add_months(month_count)?
-    } else {
-        time.checked_sub_months(month_count)?
-    };
-    time.checked_add_signed(Duration::try_days(days)?)?
-        .checked_add_signed(Duration::microseconds(micros))
+fn add_interval(time: DateTime, months: i64, days: i64, micros: i64) -> Option<DateTime> {
+    const UNIX_EPOCH: DateTime = DateTime::constant(1970, 1, 1, 0, 0, 0, 0);
+    let time = time
+        .checked_add(Span::new().try_months(months).ok()?)
+        .ok()?;
+    // DateTime::checked_add rejects a duration of more days than the range of
+    // DateTime has on that side of the Unix epoch, even when the sum is in
+    // range. Counted from the Unix epoch, such a duration is out of range only
+    // when the sum is.
+    let since_epoch = time
+        .duration_since(UNIX_EPOCH)
+        .checked_add(SignedDuration::from_secs(days.checked_mul(86_400)?))?
+        .checked_add(SignedDuration::from_micros(micros))?;
+    UNIX_EPOCH.checked_add(since_epoch).ok()
 }
 
 /// date_trunc(field, timestamp) and date_trunc(field, timestamptz). The result
@@ -321,13 +326,12 @@ fn exec_date_trunc(args: &[Register]) -> Result<Value> {
     let Value::Text(value) = args[1].get_value() else {
         return Ok(Value::Null);
     };
-    let time =
-        NaiveDateTime::parse_from_str(value.as_str(), "%Y-%m-%d %H:%M:%S%.f").map_err(|_| {
-            not_supported(format!(
-                "date_trunc is not supported for the {argument_type} value \"{}\"",
-                value.as_str()
-            ))
-        })?;
+    let time = DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", value.as_str()).map_err(|_| {
+        not_supported(format!(
+            "date_trunc is not supported for the {argument_type} value \"{}\"",
+            value.as_str()
+        ))
+    })?;
     let lowered_field = field.as_str().to_ascii_lowercase();
     let parsed = DatetimeUnit::parse(field.as_str());
     if parsed == Some(DatetimeUnit::TimeZone) {
@@ -356,33 +360,33 @@ fn exec_date_trunc(args: &[Register]) -> Result<Value> {
 /// when the result is before year 1: PostgreSQL prints it as BC, which the
 /// timestamptz encoding cannot store. Weeks start on Monday; century and
 /// millennium start at years ending in 01, as in PostgreSQL.
-fn truncate_timestamp(time: NaiveDateTime, unit: DatetimeUnit) -> Option<NaiveDateTime> {
-    use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Timelike};
+fn truncate_timestamp(time: DateTime, unit: DatetimeUnit) -> Option<DateTime> {
     let date = time.date();
-    let first_day_of_year = |year: i32| NaiveDate::from_ymd_opt(year, 1, 1);
+    let at_clock = |hour, minute, second, nanosecond| {
+        Some(date.to_datetime(civil::time(hour, minute, second, nanosecond)))
+    };
+    let year = i32::from(date.year());
+    let first_day_of_year = |year: i32| Date::new(i16::try_from(year).ok()?, 1, 1).ok();
     let day = match unit {
         DatetimeUnit::Microsecond => return Some(time),
         DatetimeUnit::Millisecond => {
-            let nanos = time.nanosecond() / 1_000_000 * 1_000_000;
-            return time.with_nanosecond(nanos);
+            let nanos = time.subsec_nanosecond() / 1_000_000 * 1_000_000;
+            return at_clock(time.hour(), time.minute(), time.second(), nanos);
         }
-        DatetimeUnit::Second => return time.with_nanosecond(0),
-        DatetimeUnit::Minute => return time.with_nanosecond(0)?.with_second(0),
-        DatetimeUnit::Hour => return time.with_nanosecond(0)?.with_second(0)?.with_minute(0),
+        DatetimeUnit::Second => return at_clock(time.hour(), time.minute(), time.second(), 0),
+        DatetimeUnit::Minute => return at_clock(time.hour(), time.minute(), 0, 0),
+        DatetimeUnit::Hour => return at_clock(time.hour(), 0, 0, 0),
         DatetimeUnit::Day => date,
         DatetimeUnit::Week => {
-            date - Duration::days(i64::from(date.weekday().num_days_from_monday()))
+            let days_since_monday = date.weekday().to_monday_zero_offset();
+            date.checked_sub(Span::new().days(days_since_monday)).ok()?
         }
-        DatetimeUnit::Month => date.with_day(1)?,
-        DatetimeUnit::Quarter => {
-            NaiveDate::from_ymd_opt(date.year(), (date.month() - 1) / 3 * 3 + 1, 1)?
-        }
-        DatetimeUnit::Year => first_day_of_year(date.year())?,
-        DatetimeUnit::Decade => first_day_of_year(date.year().div_euclid(10) * 10)?,
-        DatetimeUnit::Century => first_day_of_year((date.year() - 1).div_euclid(100) * 100 + 1)?,
-        DatetimeUnit::Millennium => {
-            first_day_of_year((date.year() - 1).div_euclid(1000) * 1000 + 1)?
-        }
+        DatetimeUnit::Month => date.first_of_month(),
+        DatetimeUnit::Quarter => Date::new(date.year(), (date.month() - 1) / 3 * 3 + 1, 1).ok()?,
+        DatetimeUnit::Year => first_day_of_year(year)?,
+        DatetimeUnit::Decade => first_day_of_year(year.div_euclid(10) * 10)?,
+        DatetimeUnit::Century => first_day_of_year((year - 1).div_euclid(100) * 100 + 1)?,
+        DatetimeUnit::Millennium => first_day_of_year((year - 1).div_euclid(1000) * 1000 + 1)?,
         DatetimeUnit::TimeZone => {
             unreachable!("date_trunc refuses the time zone units before truncating")
         }
@@ -394,7 +398,7 @@ fn truncate_timestamp(time: NaiveDateTime, unit: DatetimeUnit) -> Option<NaiveDa
     if day.year() < 1 {
         return None;
     }
-    Some(day.and_time(NaiveTime::MIN))
+    Some(day.to_datetime(civil::Time::midnight()))
 }
 
 fn register_scalar_functions(options: OpenOptions) -> OpenOptions {
@@ -545,17 +549,19 @@ fn register_scalar_functions(options: OpenOptions) -> OpenOptions {
 /// The timestamptz of `instant`, a reading of the system clock, with
 /// microseconds as PostgreSQL keeps them.
 fn timestamptz_at(instant: WallClockInstant) -> Timestamptz {
-    let time: NaiveDateTime = DateTime::from_timestamp(instant.secs, instant.micros * 1_000)
-        .expect("a system clock reading is a valid date and time")
-        .naive_utc();
+    let time = i32::try_from(instant.micros * 1_000)
+        .ok()
+        .and_then(|nanos| Timestamp::new(instant.secs, nanos).ok())
+        .map(|timestamp| Offset::UTC.to_datetime(timestamp))
+        .expect("a system clock reading is a valid date and time");
     Timestamptz(timestamp_text(time))
 }
 
 /// The text of `time` with microseconds, without trailing zeros of the
 /// fraction and without a dot that has no digits after it, as PostgreSQL
 /// prints it.
-fn timestamp_text(time: NaiveDateTime) -> String {
-    let text = time.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+fn timestamp_text(time: DateTime) -> String {
+    let text = time.strftime("%Y-%m-%d %H:%M:%S%.6f").to_string();
     text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 

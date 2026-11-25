@@ -1760,7 +1760,7 @@ expect {
 }
 
 # Tests that should return null or empty string
-# Will test formatter strings that exist in chrono
+# Will test formatter strings that exist in other strftime implementations
 # But should not exist in sqlite
 
 test strftime-invalid-S-3f {

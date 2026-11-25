@@ -7419,8 +7419,8 @@ dependencies = [
 name = "turso_ext"
 version = "0.9.0-pre.8"
 dependencies = [
- "chrono",
  "getrandom 0.4.2",
+ "jiff",
  "turso_macros",
 ]
 
@@ -7448,7 +7448,6 @@ dependencies = [
 name = "turso_node"
 version = "0.9.0-pre.8"
 dependencies = [
- "chrono",
  "napi",
  "napi-build",
  "napi-derive",
@@ -7476,8 +7475,8 @@ name = "turso_pg"
 version = "0.9.0-pre.8"
 dependencies = [
  "bitflags 2.9.4",
- "chrono",
  "hex",
+ "jiff",
  "parking_lot",
  "rustc-hash 2.1.1",
  "ryu",
