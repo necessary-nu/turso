@@ -2302,7 +2302,7 @@ expect {
 
 @skip-if sqlite "time_date is a custom Limbo function not supported in standard SQLite"
 test time_add-overflow {
-    SELECT time_add(time_date(-262143, 1, 1), -9223372036854775807);
+    SELECT time_add(time_date(-9999, 1, 1), -9223372036854775807);
 }
 expect {
 }
