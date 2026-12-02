@@ -4,11 +4,10 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 use anyhow::{Context, anyhow};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{Paths, model::interactions::InteractionPlan};
@@ -43,8 +42,8 @@ pub struct BugRun {
     /// Commit hash of the current version of Limbo.
     pub hash: String,
     /// Timestamp of the run.
-    #[serde(with = "chrono::serde::ts_seconds")]
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "jiff::fmt::serde::timestamp::second::required")]
+    pub timestamp: Timestamp,
     /// Error message of the run.
     pub error: Option<String>,
     /// Options
@@ -201,7 +200,7 @@ impl BugBase {
         let bug = if let Some(bug) = bug {
             bug.runs.push(BugRun {
                 hash: Self::get_current_commit_hash()?,
-                timestamp: SystemTime::now().into(),
+                timestamp: Timestamp::now(),
                 error,
                 cli_options: cli_options.clone(),
                 shrunk: false,
@@ -215,7 +214,7 @@ impl BugBase {
                 shrunk_plan: None,
                 runs: vec![BugRun {
                     hash: Self::get_current_commit_hash()?,
-                    timestamp: SystemTime::now().into(),
+                    timestamp: Timestamp::now(),
                     error,
                     cli_options: cli_options.clone(),
                     shrunk: false,
@@ -260,7 +259,7 @@ impl BugBase {
             .expect("bug should have been loaded");
         bug.runs.push(BugRun {
             hash: Self::get_current_commit_hash()?,
-            timestamp: SystemTime::now().into(),
+            timestamp: Timestamp::now(),
             error,
             cli_options: cli_options.clone(),
             shrunk: true,

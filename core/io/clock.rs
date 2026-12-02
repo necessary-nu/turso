@@ -125,11 +125,14 @@ impl std::ops::Sub<Duration> for WallClockInstant {
     }
 }
 
-impl<T: chrono::TimeZone> From<chrono::DateTime<T>> for WallClockInstant {
-    fn from(value: chrono::DateTime<T>) -> Self {
+impl From<jiff::Timestamp> for WallClockInstant {
+    fn from(value: jiff::Timestamp) -> Self {
+        // Timestamp gives a negative fraction for an instant before the epoch,
+        // but `micros` counts forward from `secs`.
+        let micros = value.as_microsecond();
         WallClockInstant {
-            secs: value.timestamp(),
-            micros: value.timestamp_subsec_micros(),
+            secs: micros.div_euclid(i64::from(MICROS_PER_SEC)),
+            micros: micros.rem_euclid(i64::from(MICROS_PER_SEC)) as u32,
         }
     }
 }
