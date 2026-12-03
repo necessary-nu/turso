@@ -2,6 +2,7 @@ mod datetime;
 mod likeop;
 mod numeric;
 mod printf;
+mod temporal_encode;
 mod value;
 
 use divan::AllocProfiler;
