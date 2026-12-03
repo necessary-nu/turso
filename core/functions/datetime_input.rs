@@ -15,7 +15,8 @@ use crate::types::Value;
 use crate::util::trim_ascii_whitespace;
 use crate::vdbe::affinity::is_space;
 use crate::{LimboError, Result};
-use chrono::{Datelike, Duration, Month, NaiveDate, NaiveDateTime, Timelike};
+use jiff::civil::{Date, DateTime};
+use jiff::SignedDuration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TemporalType {
@@ -159,7 +160,7 @@ fn split_fields(input: &str) -> Option<Vec<Field<'_>>> {
 /// POSIX time zone 10 hours behind UTC, not as UTC followed by `10`.
 fn is_keyword(word: &str) -> bool {
     let word = word.to_ascii_lowercase();
-    matches!(word.as_str(), "am" | "pm" | "t" | "bc") || word.parse::<Month>().is_ok()
+    matches!(word.as_str(), "am" | "pm" | "t" | "bc") || month_number(&word).is_some()
 }
 
 /// What the input says, before it is checked and put together.
@@ -234,7 +235,7 @@ impl Fields {
     fn format(self, input: &str, ty: TemporalType) -> Result<String> {
         let date = match self.date {
             Some((year, month, day)) => {
-                Some(NaiveDate::from_ymd_opt(year, month, day).ok_or_else(|| range_error(input))?)
+                Some(date_from_fields(year, month, day).ok_or_else(|| range_error(input))?)
             }
             None => None,
         };
@@ -252,20 +253,37 @@ impl Fields {
                 return Ok(out);
             }
             (None, _) => return Err(syntax_error(input, ty)),
-            (Some(date), TemporalType::Date) => return Ok(date.format("%Y-%m-%d").to_string()),
+            (Some(date), TemporalType::Date) => return Ok(date.strftime("%Y-%m-%d").to_string()),
             (Some(date), ty) => (date, ty),
         };
-        let mut timestamp = NaiveDateTime::from(date) + Duration::microseconds(time);
+        let mut shift = SignedDuration::from_micros(time);
         if let (TemporalType::Timestamptz, Some(offset)) = (ty, self.offset) {
-            timestamp -= Duration::seconds(offset);
+            shift -= SignedDuration::from_secs(offset);
         }
-        check_year(timestamp.year(), input, ty)?;
-        let time = i64::from(timestamp.num_seconds_from_midnight()) * 1_000_000
-            + i64::from(timestamp.nanosecond() / 1000);
-        let mut out = timestamp.format("%Y-%m-%d ").to_string();
+        // The shift is less than two days, so a result that DateTime cannot
+        // hold is in year 10000.
+        let timestamp = DateTime::from(date)
+            .checked_add(shift)
+            .map_err(|_| year_range_error(input, ty))?;
+        check_year(timestamp.year().into(), input, ty)?;
+        let clock = timestamp.time();
+        let seconds = (i64::from(clock.hour()) * 60 + i64::from(clock.minute())) * 60
+            + i64::from(clock.second());
+        let time = seconds * 1_000_000 + i64::from(clock.subsec_nanosecond() / 1000);
+        let mut out = timestamp.strftime("%Y-%m-%d ").to_string();
         push_time(&mut out, time);
         Ok(out)
     }
+}
+
+/// The date `year-month-day`, or None if it does not exist.
+fn date_from_fields(year: i32, month: u32, day: u32) -> Option<Date> {
+    Date::new(
+        year.try_into().ok()?,
+        month.try_into().ok()?,
+        day.try_into().ok()?,
+    )
+    .ok()
 }
 
 /// What a field of the input says about the date and time. A field can be
@@ -436,10 +454,7 @@ impl Reader<'_> {
             // `time` does not take a month name.
             _ if ty == TemporalType::Time => Err(syntax_error(input, ty)),
             other => {
-                let month = other
-                    .parse::<Month>()
-                    .map_err(|_| syntax_error(input, ty))?
-                    .number_from_month();
+                let month = month_number(other).ok_or_else(|| syntax_error(input, ty))?;
                 let mut mask = MONTH;
                 // A number before the name is the day, not the month:
                 // `5 Jan 2024`.
@@ -498,6 +513,29 @@ impl Reader<'_> {
     }
 }
 
+/// The number of the month that `word` names in English, in full or by its
+/// first three letters, in any case.
+fn month_number(word: &str) -> Option<u32> {
+    const NAMES: [&str; 12] = [
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    let index = NAMES.iter().position(|name| {
+        word.eq_ignore_ascii_case(name) || word.eq_ignore_ascii_case(&name[..3])
+    })?;
+    Some(index as u32 + 1)
+}
+
 /// PostgreSQL's `time_overflows`: each field is in range and the whole time,
 /// second 60 and fraction included, is at most `24:00:00`.
 fn time_overflows(hour: i64, minute: i64, second: i64, micros_of_day: i64) -> bool {
@@ -549,11 +587,15 @@ fn year(text: &str, input: &str, ty: TemporalType) -> Result<i32> {
 fn check_year(year: i32, input: &str, ty: TemporalType) -> Result<()> {
     match year {
         1..=9999 => Ok(()),
-        _ => Err(LimboError::DatetimeFieldOverflow(format!(
-            "{} values must be between years 0001 and 9999: \"{input}\"",
-            ty.name()
-        ))),
+        _ => Err(year_range_error(input, ty)),
     }
+}
+
+fn year_range_error(input: &str, ty: TemporalType) -> LimboError {
+    LimboError::DatetimeFieldOverflow(format!(
+        "{} values must be between years 0001 and 9999: \"{input}\"",
+        ty.name()
+    ))
 }
 
 /// `H:M[:S[.fraction]]` as hour, minute, second and microseconds. The fraction

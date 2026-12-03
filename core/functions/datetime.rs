@@ -7,8 +7,8 @@ use crate::vdbe::affinity::is_space;
 use crate::vdbe::value::{first_nul, sqlite_text_prefix};
 use crate::LimboError::InvalidModifier;
 use crate::{turso_debug_assert, Result, ValueRef};
-// chrono isn't used more due to incompatibility with sqlite
-use chrono::{Local, Offset, TimeZone};
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use std::borrow::Cow;
 use std::fmt::Write;
 
@@ -660,6 +660,15 @@ fn parse_modifier(p: &mut DateTime, z: &str, idx: usize) -> Result<()> {
     }
 }
 
+/// The offset from UTC, in seconds, of the system time zone at `unix_seconds`.
+fn local_offset_seconds(unix_seconds: i64) -> i64 {
+    // to_localtime moves an instant after 2038 into the years 2000 to 2003,
+    // so the instant is before 9999-12-30, where the range of Timestamp ends.
+    let timestamp = Timestamp::from_second(unix_seconds)
+        .expect("to_localtime gives an instant in the range of Timestamp");
+    i64::from(TimeZone::system().to_offset(timestamp).seconds())
+}
+
 /// Converts `p` from UTC to local time, as SQLite's toLocaltime() does: it
 /// sets the date and time fields to the local time and clears the julian day.
 fn to_localtime(p: &mut DateTime) {
@@ -677,12 +686,8 @@ fn to_localtime(p: &mut DateTime) {
         x.compute_jd();
     }
     let timestamp = x.i_jd / 1000 - 210866760000;
-    let offset_sec = match Local.timestamp_opt(timestamp, 0) {
-        chrono::LocalResult::Single(dt) => dt.offset().fix().local_minus_utc(),
-        _ => 0,
-    };
     let mut local = DateTime {
-        i_jd: x.i_jd + offset_sec as i64 * 1000,
+        i_jd: x.i_jd + local_offset_seconds(timestamp) * 1000,
         valid_jd: true,
         ..DateTime::default()
     };
@@ -1814,7 +1819,7 @@ mod tests {
 
     #[test]
     fn test_valid_get_date_from_time_value() {
-        let now = chrono::Local::now().to_utc().format("%Y-%m-%d").to_string();
+        let now = Timestamp::now().strftime("%Y-%m-%d").to_string();
 
         let prev_date_str = "2024-07-20";
         let test_date_str = "2024-07-21";
@@ -2717,10 +2722,7 @@ mod tests {
     #[test]
     fn test_timezone_modifiers() {
         let base_str = "2023-06-15 12:30:45";
-        let naive = chrono::NaiveDate::from_ymd_opt(2023, 6, 15)
-            .unwrap()
-            .and_hms_opt(12, 30, 45)
-            .unwrap();
+        let naive = jiff::civil::date(2023, 6, 15).at(12, 30, 45, 0);
 
         // 1. Test 'localtime' modifier: Input (assumed UTC) -> Output (Local)
         let args_local = vec![
@@ -2730,10 +2732,9 @@ mod tests {
         let res_local = exec_datetime_full(&DefaultClock, args_local);
 
         // Expected calculation: Treat naive as UTC, convert to Local
-        let utc_dt = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(naive, chrono::Utc);
-        let expected_local = utc_dt
-            .with_timezone(&chrono::Local)
-            .format("%Y-%m-%d %H:%M:%S")
+        let expected_local = TimeZone::system()
+            .to_datetime(jiff::tz::Offset::UTC.to_timestamp(naive).unwrap())
+            .strftime("%Y-%m-%d %H:%M:%S")
             .to_string();
 
         assert_eq!(
@@ -2751,19 +2752,19 @@ mod tests {
 
         // Expected calculation: Treat naive as Local, convert to UTC
         // We handle potential Local ambiguities (though 2023-06-15 is typically safe)
-        match chrono::Local.from_local_datetime(&naive) {
-            chrono::LocalResult::Single(local_input) => {
-                let expected_utc = local_input
-                    .with_timezone(&chrono::Utc)
-                    .format("%Y-%m-%d %H:%M:%S")
-                    .to_string();
+        match TimeZone::system()
+            .to_ambiguous_timestamp(naive)
+            .unambiguous()
+        {
+            Ok(local_input) => {
+                let expected_utc = local_input.strftime("%Y-%m-%d %H:%M:%S").to_string();
                 assert_eq!(
                     res_utc.to_text().unwrap(),
                     expected_utc,
                     "utc modifier mismatch"
                 );
             }
-            _ => {
+            Err(_) => {
                 // Fallback if local time is ambiguous/invalid in test environment
                 // Ensure result is at least a valid string and not Null
                 assert!(res_utc.to_text().is_some());

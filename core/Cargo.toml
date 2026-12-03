@@ -105,7 +105,7 @@ regex = { workspace = true }
 regex-syntax = { workspace = true, default-features = false, features = [
     "unicode",
 ] }
-chrono = { workspace = true, default-features = false, features = ["clock"] }
+jiff = { workspace = true, default-features = true }
 rand = { workspace = true }
 libm = "0.2"
 turso_macros = { workspace = true }
@@ -155,6 +155,8 @@ getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
 # From  aes-gcm
 getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
 uuid = { version = "1.11.0", features = ["js"] }
+# Timestamp::now and the system time zone use the JavaScript Date API.
+jiff = { workspace = true, features = ["js"] }
 
 [target.'cfg(antithesis)'.dependencies]
 antithesis_sdk = { workspace = true, features = ["full"] }

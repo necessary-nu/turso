@@ -162,37 +162,34 @@ fn current_time_does_not_change_within_one_step() {
 /// Runs `sql` with the local time zone set to `tz` and returns its one row.
 #[cfg(unix)]
 fn exec_row_in_zone(tz: &str, sql: &str) -> Vec<String> {
+    // jiff keeps the system time zone in a global cache for some minutes, so
+    // clear the cache each time that TZ changes.
     std::env::set_var("TZ", tz);
-    // chrono caches the zone per thread and reads TZ again only after a
-    // second, so run the query on a new thread, which reads TZ on first use.
-    let sql = sql.to_string();
-    let row = std::thread::spawn(move || {
-        let db = Database::open_file(
-            Arc::new(MemoryIO::new()),
-            ":memory:",
-            Arc::new(SqliteDialect),
-        )
+    jiff::tz::reset_system_time_zone_cache();
+    let db = Database::open_file(
+        Arc::new(MemoryIO::new()),
+        ":memory:",
+        Arc::new(SqliteDialect),
+    )
+    .unwrap();
+    let conn = db
+        .connect(ConnectOpts::new(SessionRole::Superuser))
         .unwrap();
-        let conn = db
-            .connect(ConnectOpts::new(SessionRole::Superuser))
-            .unwrap();
-        let mut stmt = conn.prepare(&sql).unwrap();
-        let mut row = Vec::new();
-        stmt.run_with_row_callback(|r| {
-            row = (0..r.len()).map(|i| r.get::<String>(i).unwrap()).collect();
-            Ok(())
-        })
-        .unwrap();
-        row
+    let mut stmt = conn.prepare(sql).unwrap();
+    let mut row = Vec::new();
+    stmt.run_with_row_callback(|r| {
+        row = (0..r.len()).map(|i| r.get::<String>(i).unwrap()).collect();
+        Ok(())
     })
-    .join()
     .unwrap();
     std::env::remove_var("TZ");
+    jiff::tz::reset_system_time_zone_cache();
     row
 }
 
-// chrono reads TZ only on Unix. The tests that set TZ run one at a time, and no
-// other test in this binary reads the local time zone.
+// These tests use IANA time zone names, which Unix systems install. The tests
+// that set TZ run one at a time, and no other test in this binary reads the
+// local time zone.
 #[cfg(unix)]
 #[test]
 #[serial_test::serial]
