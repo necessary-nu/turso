@@ -291,6 +291,15 @@ fn modifier_localtime(bencher: Bencher) {
 }
 
 #[turso_macros::divan_bench]
+fn modifier_utc(bencher: Bencher) {
+    let args = [
+        Value::build_text("2024-07-21 14:30:45"),
+        Value::build_text("utc"),
+    ];
+    bencher.bench_local(|| black_box(exec_datetime_full(&DefaultClock, black_box(&args))));
+}
+
+#[turso_macros::divan_bench]
 fn modifier_chain_multiple(bencher: Bencher) {
     // Multiple modifiers chained
     let args = [
