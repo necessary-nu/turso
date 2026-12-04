@@ -108,7 +108,6 @@ regex = { workspace = true }
 regex-syntax = { workspace = true, default-features = false, features = [
     "unicode",
 ] }
-chrono = { workspace = true, default-features = false, features = ["clock"] }
 jiff = { workspace = true, default-features = true }
 rand = { workspace = true }
 libm = "0.2"

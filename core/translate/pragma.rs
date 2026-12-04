@@ -6,7 +6,6 @@ use crate::ast::PragmaName;
 use crate::ast::{self, Expr, Literal};
 use crate::sync::Arc;
 use crate::turso_soft_unreachable;
-use chrono::Datelike;
 use turso_macros::{match_ignore_ascii_case, turso_debug_assert};
 
 use super::foreign_key_check::translate_foreign_key_check;
@@ -409,7 +408,7 @@ fn update_pragma(
             Ok(TransactionMode::None)
         }
         PragmaName::Encoding => {
-            let year = chrono::Local::now().year();
+            let year = jiff::ZonedDateTime::now().year();
             bail_parse_error!("It's {year}. UTF-8 won.");
         }
         PragmaName::JournalMode => {
