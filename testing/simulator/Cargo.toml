@@ -41,7 +41,7 @@ serde_json = { workspace = true }
 notify = "8.0.0"
 rusqlite.workspace = true
 dirs = "6.0.0"
-chrono = { workspace = true, default-features = true, features = ["serde"] }
+jiff = { workspace = true, features = ["std", "serde"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 anyhow.workspace = true
