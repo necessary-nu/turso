@@ -16,7 +16,9 @@ static = []
 turso_macros = { workspace = true }
 
 getrandom = { workspace = true }
-chrono = { workspace = true, default-features = true }
+jiff = { workspace = true, default-features = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { workspace = true , features = ["wasm_js"] }
+# Zoned::now uses the JavaScript Date API.
+jiff = { workspace = true, features = ["js"] }
