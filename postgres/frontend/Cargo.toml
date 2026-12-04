@@ -12,7 +12,6 @@ path = "lib.rs"
 
 [dependencies]
 bitflags = { workspace = true }
-chrono = { workspace = true, default-features = false, features = ["clock"] }
 hex = { workspace = true }
 parking_lot = { workspace = true }
 # The type of pg_type that the wire protocol names. pgwire takes it.

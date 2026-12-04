@@ -61,7 +61,7 @@ fn main() {
         None => "pub const GIT_COMMIT_HASH: Option<&str> = None;".to_string(),
     };
 
-    // Pre-format the timestamp so sqlite_source_id() doesn't need chrono at runtime.
+    // Pre-format the timestamp so sqlite_source_id() does not format a date at runtime.
     // Prefer SOURCE_DATE_EPOCH, then git commit time, and fall back to now.
     let sqlite_date = format_utc(source_date_epoch.or(git_commit_epoch).unwrap_or_else(|| {
         std::time::SystemTime::now()
