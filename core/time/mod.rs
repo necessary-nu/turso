@@ -1,6 +1,5 @@
 use std::str::FromStr as _;
 
-use chrono::prelude::*;
 use core::cmp::Ordering;
 use thiserror::Error;
 
@@ -133,7 +132,7 @@ pub enum TimeError {
     #[error("unknown field")]
     UnknownField(#[from] <TimeField as ::core::str::FromStr>::Err),
     #[error("rounding error")]
-    RoundingError(#[from] chrono::RoundingError),
+    RoundingError,
     #[error("time creation error")]
     CreationError,
 }
@@ -205,16 +204,7 @@ fn time_date_internal(args: &[Value]) -> Value {
         return Value::null();
     };
 
-    let t = Time::time_date(
-        year,
-        month,
-        day,
-        hour,
-        minutes,
-        seconds,
-        nano_secs,
-        FixedOffset::east_opt(0).unwrap(),
-    );
+    let t = Time::time_date(year, month, day, hour, minutes, seconds, nano_secs);
 
     match tri!(t) {
         Some(t) => t.into_blob(),
@@ -338,9 +328,7 @@ fn time_unix_internal(args: &[Value]) -> Value {
         nano_sec = ok_tri!(args[1].to_integer());
     }
 
-    let dt = ok_tri!(DateTime::from_timestamp(seconds, nano_sec as u32));
-
-    let t = Time::from_datetime(dt);
+    let t = ok_tri!(Time::from_unix(seconds, nano_sec as u32));
 
     t.into_blob()
 }
@@ -361,17 +349,17 @@ fn to_timestamp(args: &[Value]) -> Value {
 
 #[scalar(name = "time_milli")]
 fn time_milli(args: &[Value]) -> Value {
-    time_from_integer(args, DateTime::from_timestamp_millis)
+    time_from_integer(args, Time::from_unix_milli)
 }
 
 #[scalar(name = "time_micro")]
 fn time_micro(args: &[Value]) -> Value {
-    time_from_integer(args, DateTime::from_timestamp_micros)
+    time_from_integer(args, Time::from_unix_micro)
 }
 
 #[scalar(name = "time_nano")]
 fn time_nano(args: &[Value]) -> Value {
-    time_from_integer(args, |nanos| Some(DateTime::from_timestamp_nanos(nanos)))
+    time_from_integer(args, |nanos| Some(Time::from_unix_nano(nanos)))
 }
 
 #[scalar(name = "time_to_unix")]
@@ -428,37 +416,37 @@ fn time_equal(args: &[Value]) -> Value {
 /// 1 nanosecond
 #[scalar(name = "dur_ns")]
 fn dur_ns(args: &[Value]) -> Value {
-    duration_in_nanoseconds(args, chrono::Duration::nanoseconds(1))
+    duration_in_nanoseconds(args, 1)
 }
 
 /// 1 microsecond
 #[scalar(name = "dur_us")]
 fn dur_us(args: &[Value]) -> Value {
-    duration_in_nanoseconds(args, chrono::Duration::microseconds(1))
+    duration_in_nanoseconds(args, 1_000)
 }
 
 /// 1 millisecond
 #[scalar(name = "dur_ms")]
 fn dur_ms(args: &[Value]) -> Value {
-    duration_in_nanoseconds(args, chrono::Duration::milliseconds(1))
+    duration_in_nanoseconds(args, 1_000_000)
 }
 
 /// 1 second
 #[scalar(name = "dur_s")]
 fn dur_s(args: &[Value]) -> Value {
-    duration_in_nanoseconds(args, chrono::Duration::seconds(1))
+    duration_in_nanoseconds(args, 1_000_000_000)
 }
 
 /// 1 minute
 #[scalar(name = "dur_m")]
 fn dur_m(args: &[Value]) -> Value {
-    duration_in_nanoseconds(args, chrono::Duration::minutes(1))
+    duration_in_nanoseconds(args, 60_000_000_000)
 }
 
 /// 1 hour
 #[scalar(name = "dur_h")]
 fn dur_h(args: &[Value]) -> Value {
-    duration_in_nanoseconds(args, chrono::Duration::hours(1))
+    duration_in_nanoseconds(args, 3_600_000_000_000)
 }
 
 // Time Arithmetic
@@ -545,10 +533,10 @@ fn time_sub_internal(t: Time, u: Time) -> Value {
 
     let diff = t - u;
 
-    let nano_secs = match diff.num_nanoseconds() {
-        Some(nano) => nano,
-        None => match cmp {
-            Ordering::Equal => ok_tri!(diff.num_nanoseconds()),
+    let nano_secs = match i64::try_from(diff.as_nanos()) {
+        Ok(nano) => nano,
+        Err(_) => match cmp {
+            Ordering::Equal => ok_tri!(i64::try_from(diff.as_nanos()).ok()),
             Ordering::Less => i64::MIN,
             Ordering::Greater => i64::MAX,
         },
@@ -636,17 +624,17 @@ fn time_fmt_iso(args: &[Value]) -> Value {
 
 #[scalar(name = "time_fmt_datetime")]
 fn time_fmt_datetime(args: &[Value]) -> Value {
-    format_time(args, |t, offset_sec| t.fmt(offset_sec, "%F %T"))
+    format_time(args, Time::fmt_datetime)
 }
 
 #[scalar(name = "time_fmt_date")]
 fn time_fmt_date(args: &[Value]) -> Value {
-    format_time(args, |t, offset_sec| t.fmt(offset_sec, "%F"))
+    format_time(args, Time::fmt_date)
 }
 
 #[scalar(name = "time_fmt_time")]
 fn time_fmt_time(args: &[Value]) -> Value {
-    format_time(args, |t, offset_sec| t.fmt(offset_sec, "%T"))
+    format_time(args, Time::fmt_time)
 }
 
 #[scalar(name = "time_parse")]
@@ -657,36 +645,9 @@ fn time_parse(args: &[Value]) -> Value {
 
     let dt_str = ok_tri!(args[0].to_text());
 
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(dt_str) {
-        return Time::from_datetime(dt.to_utc()).into_blob();
-    }
+    let t = ok_tri!(Time::parse(dt_str), "error parsing datetime string");
 
-    if let Ok(mut dt) = chrono::NaiveDateTime::parse_from_str(dt_str, "%Y-%m-%d %H:%M:%S") {
-        // Unwrap is safe here
-        dt = dt.with_nanosecond(0).unwrap();
-        return Time::from_datetime(dt.and_utc()).into_blob();
-    }
-
-    if let Ok(date) = chrono::NaiveDate::parse_from_str(dt_str, "%Y-%m-%d") {
-        // Unwrap is safe here
-
-        let dt = date
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .with_nanosecond(0)
-            .unwrap();
-        return Time::from_datetime(dt.and_utc()).into_blob();
-    }
-
-    let time = tri!(
-        chrono::NaiveTime::parse_from_str(dt_str, "%H:%M:%S"),
-        "error parsing datetime string"
-    );
-    let dt = NaiveDateTime::new(NaiveDate::from_ymd_opt(1, 1, 1).unwrap(), time)
-        .with_nanosecond(0)
-        .unwrap();
-
-    Time::from_datetime(dt.and_utc()).into_blob()
+    t.into_blob()
 }
 
 /// Runs `f` on the time of a function that takes one time argument.
@@ -720,8 +681,8 @@ fn with_two_times(args: &[Value], f: impl FnOnce(Time, Time) -> Value) -> Value 
 }
 
 /// The time that is the integer argument after the Unix epoch, in the units
-/// that `to_datetime` reads.
-fn time_from_integer(args: &[Value], to_datetime: fn(i64) -> Option<DateTime<Utc>>) -> Value {
+/// that `to_time` reads.
+fn time_from_integer(args: &[Value], to_time: fn(i64) -> Option<Time>) -> Value {
     if args.len() != 1 {
         return Value::error(ResultCode::InvalidArgs);
     }
@@ -734,18 +695,16 @@ fn time_from_integer(args: &[Value], to_datetime: fn(i64) -> Option<DateTime<Utc
 
     let units = ok_tri!(args[0].to_integer());
 
-    let dt = ok_tri!(to_datetime(units));
+    let t = ok_tri!(to_time(units));
 
-    Time::from_datetime(dt).into_blob()
+    t.into_blob()
 }
 
-/// The number of nanoseconds in `duration`, for a function that takes no
-/// arguments.
-fn duration_in_nanoseconds(args: &[Value], duration: chrono::Duration) -> Value {
+fn duration_in_nanoseconds(args: &[Value], nanoseconds: i64) -> Value {
     if !args.is_empty() {
         return Value::error(ResultCode::InvalidArgs);
     }
-    Value::from_integer(duration.num_nanoseconds().unwrap())
+    Value::from_integer(nanoseconds)
 }
 
 /// The text that `format` gives for the time argument and the optional

@@ -101,6 +101,11 @@ harness = false
 required-features = ["bench"]
 
 [[bench]]
+name = "datetime_sql_benchmark"
+path = "datetime_sql_benchmark.rs"
+harness = false
+
+[[bench]]
 name = "alloc_collections"
 path = "alloc_collections.rs"
 harness = false

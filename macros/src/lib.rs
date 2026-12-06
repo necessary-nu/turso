@@ -572,7 +572,7 @@ pub fn derive_vtab_module(input: TokenStream) -> TokenStream {
 ///
 ///   fn get_current_time(&self) -> String {
 ///    // (optional) method to generate random number. Used for testing
-///        chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+///        jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S").to_string()
 ///    }
 /// }
 ///

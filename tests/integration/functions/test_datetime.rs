@@ -160,40 +160,35 @@ fn current_time_does_not_change_within_one_step() {
 }
 
 /// Runs `sql` with the local time zone set to `tz` and returns its one row.
-#[cfg(unix)]
 fn exec_row_in_zone(tz: &str, sql: &str) -> Vec<String> {
+    // jiff keeps the system time zone in a global cache for some minutes, so
+    // clear the cache each time that TZ changes.
     std::env::set_var("TZ", tz);
-    // chrono caches the zone per thread and reads TZ again only after a
-    // second, so run the query on a new thread, which reads TZ on first use.
-    let sql = sql.to_string();
-    let row = std::thread::spawn(move || {
-        let db = Database::open_file(
-            Arc::new(MemoryIO::new()),
-            ":memory:",
-            Arc::new(SqliteDialect),
-        )
+    jiff::tz::reset_system_time_zone_cache();
+    let db = Database::open_file(
+        Arc::new(MemoryIO::new()),
+        ":memory:",
+        Arc::new(SqliteDialect),
+    )
+    .unwrap();
+    let conn = db
+        .connect(ConnectOpts::new(SessionRole::Superuser))
         .unwrap();
-        let conn = db
-            .connect(ConnectOpts::new(SessionRole::Superuser))
-            .unwrap();
-        let mut stmt = conn.prepare(&sql).unwrap();
-        let mut row = Vec::new();
-        stmt.run_with_row_callback(|r| {
-            row = (0..r.len()).map(|i| r.get::<String>(i).unwrap()).collect();
-            Ok(())
-        })
-        .unwrap();
-        row
+    let mut stmt = conn.prepare(sql).unwrap();
+    let mut row = Vec::new();
+    stmt.run_with_row_callback(|r| {
+        row = (0..r.len()).map(|i| r.get::<String>(i).unwrap()).collect();
+        Ok(())
     })
-    .join()
     .unwrap();
     std::env::remove_var("TZ");
+    jiff::tz::reset_system_time_zone_cache();
     row
 }
 
-// chrono reads TZ only on Unix. The tests that set TZ run one at a time, and no
+// jiff reads TZ on all platforms, and on Windows it uses its own copy of the
+// IANA time zone database. The tests that set TZ run one at a time, and no
 // other test in this binary reads the local time zone.
-#[cfg(unix)]
 #[test]
 #[serial_test::serial]
 fn utc_and_localtime_modifiers_match_sqlite_near_offset_changes() {
@@ -237,7 +232,6 @@ fn utc_and_localtime_modifiers_match_sqlite_near_offset_changes() {
 // SQLite reads the offset of a year before 1970 or after 2037 in one of the
 // years 2000 to 2003, and keeps the local date as fields, even when the date
 // does not exist (1900-02-29).
-#[cfg(unix)]
 #[test]
 #[serial_test::serial]
 fn utc_and_localtime_modifiers_map_years_outside_1970_to_2037_like_sqlite() {
