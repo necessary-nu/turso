@@ -14,7 +14,8 @@ use crate::error::{
     in_failed_sql_transaction_error, not_supported, sql_parse_error, sqlstate_error,
     sqlstate_error_with_hint,
 };
-use crate::functions::lsyscache::{REGCLASSOID, UNKNOWNOID};
+use crate::functions::lsyscache::{TypeLookup as _, REGCLASSOID, UNKNOWNOID};
+use crate::runtime::ConnectionSession;
 use crate::identifiers::PostgresIdentRules;
 use crate::namespace::acl::{check_schema_privilege, check_schema_usage, has_schema_usage};
 use crate::roles::connection_roles;
@@ -38,7 +39,7 @@ use turso_pg_catalog::errcodes::{
     ERRCODE_INVALID_NAME, ERRCODE_INVALID_PARAMETER_VALUE, ERRCODE_INVALID_SCHEMA_NAME,
     ERRCODE_IO_ERROR, ERRCODE_NO_ACTIVE_SQL_TRANSACTION, ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE,
     ERRCODE_READ_ONLY_SQL_TRANSACTION, ERRCODE_RESERVED_NAME, ERRCODE_UNDEFINED_FILE,
-    ERRCODE_UNDEFINED_TABLE, ERRCODE_WRONG_OBJECT_TYPE,
+    ERRCODE_UNDEFINED_OBJECT, ERRCODE_UNDEFINED_TABLE, ERRCODE_WRONG_OBJECT_TYPE,
 };
 use turso_pg_parser::cmdtag::CommandTag;
 use turso_pg_parser::foreign_key_tables;
@@ -249,7 +250,17 @@ impl PgConnection {
     }
 
     pub fn prepare(&self, sql: impl AsRef<str>) -> crate::Result<crate::Statement> {
-        prepare_statement(&self.inner, sql.as_ref()).map_err(Into::into)
+        prepare_statement(&self.inner, sql.as_ref(), &[]).map_err(Into::into)
+    }
+
+    /// Prepares `sql` with declared PostgreSQL type OIDs for `$1`, `$2`, ...
+    /// An OID of `0` leaves that parameter unspecified for the typer to infer.
+    pub fn prepare_with_types(
+        &self,
+        sql: impl AsRef<str>,
+        parameter_types: &[u32],
+    ) -> crate::Result<crate::Statement> {
+        prepare_statement(&self.inner, sql.as_ref(), parameter_types).map_err(Into::into)
     }
 
     pub fn prepare_copy_to_stdout(
@@ -346,7 +357,7 @@ impl Iterator for PgQueryRunner<'_> {
 
         let sql = &self.stmts[self.index];
         self.index += 1;
-        let res = prepare_statement(self.conn, sql)
+        let res = prepare_statement(self.conn, sql, &[])
             .map(Some)
             .map_err(Into::into);
         Some(res)
@@ -419,7 +430,55 @@ fn is_nested_begin_error(e: &crate::Error) -> bool {
     matches!(e.core_error(), LimboError::TransactionAlreadyActive)
 }
 
-fn prepare_statement(pg_conn: &Arc<PgConnectionInner>, sql: &str) -> Result<crate::Statement> {
+fn resolve_parameter_type_oids(
+    conn: &Arc<Connection>,
+    oids: &[u32],
+) -> Result<Vec<ast::Type>> {
+    if oids.is_empty() {
+        return Ok(Vec::new());
+    }
+    conn.maybe_update_schema();
+    let session = ConnectionSession::of(conn)?;
+    let mut resolved = Vec::with_capacity(oids.len());
+    for &oid in oids {
+        if oid == 0 {
+            resolved.push(ast::Type {
+                namespace: Some("pg_catalog".to_string()),
+                name: "unknown".to_string(),
+                size: None,
+                array_dimensions: 0,
+            });
+            continue;
+        }
+        let Some(row) = session.type_row(oid)? else {
+            return Err(sqlstate_error(
+                ERRCODE_UNDEFINED_OBJECT,
+                format!("type with OID {oid} does not exist"),
+                None,
+            ));
+        };
+        let Some(schema) = session.get_namespace_name(row.typnamespace)? else {
+            return Err(sqlstate_error(
+                ERRCODE_UNDEFINED_OBJECT,
+                format!("schema with OID {} does not exist", row.typnamespace),
+                None,
+            ));
+        };
+        resolved.push(ast::Type {
+            namespace: Some(schema),
+            name: row.typname.into_owned(),
+            size: None,
+            array_dimensions: 0,
+        });
+    }
+    Ok(resolved)
+}
+
+fn prepare_statement(
+    pg_conn: &Arc<PgConnectionInner>,
+    sql: &str,
+    parameter_type_oids: &[u32],
+) -> Result<crate::Statement> {
     let sql = sql.trim();
     if sql.is_empty() {
         return Err(LimboError::InvalidArgument(
@@ -429,7 +488,8 @@ fn prepare_statement(pg_conn: &Arc<PgConnectionInner>, sql: &str) -> Result<crat
     // Warnings belong to one statement. Drop those that the caller did not take.
     pg_conn.tx.take_warnings();
     let was_aborted = pg_conn.tx.is_aborted();
-    let result = prepare_statement_inner(pg_conn, sql, &[]);
+    let result = resolve_parameter_type_oids(&pg_conn.conn, parameter_type_oids)
+        .and_then(|parameter_types| prepare_statement_inner(pg_conn, sql, &parameter_types));
     // In PostgreSQL any error inside a transaction block aborts the block,
     // including errors raised before execution: syntax errors, unknown
     // objects, unsupported statements. A snapshot-taking statement that
@@ -6405,5 +6465,55 @@ mod tests {
         );
         // Writes must now be allowed.
         conn.execute("INSERT INTO t VALUES (1)").unwrap();
+    }
+
+    #[test]
+    fn prepare_with_types_resolves_declared_parameters() {
+        let conn = test_connection();
+        let mut stmt = conn
+            .prepare_with_types("SELECT $1 AS a, $2 AS b", &[23, 20])
+            .unwrap();
+        let params = crate::TextType::of_parameters(&stmt);
+        assert_eq!(params.len(), 2);
+        assert_eq!(params[0].id.0, 23);
+        assert_eq!(params[1].id.0, 20);
+        let (oid0, _, _) = crate::TextType::of_column(&stmt, 0)
+            .described(stmt.connection())
+            .unwrap();
+        let (oid1, _, _) = crate::TextType::of_column(&stmt, 1)
+            .described(stmt.connection())
+            .unwrap();
+        assert_eq!((oid0, oid1), (23, 20));
+        stmt.bind_binary_at(std::num::NonZero::new(1).unwrap(), &7i32.to_be_bytes())
+            .unwrap();
+        stmt.bind_binary_at(std::num::NonZero::new(2).unwrap(), &i64::MAX.to_be_bytes())
+            .unwrap();
+        let rows = stmt.run_collect_rows().unwrap();
+        assert_eq!(rows, vec![vec![Value::from_i64(7), Value::from_i64(i64::MAX)]]);
+
+        // OID 0 leaves the parameter unspecified for inference.
+        let inferred = conn
+            .prepare_with_types("SELECT $1 + 1, $2", &[0, 1007])
+            .unwrap();
+        let inferred_params = crate::TextType::of_parameters(&inferred);
+        assert_eq!(inferred_params[0].id.0, 23);
+        assert_eq!(inferred_params[1].id.0, 1007);
+
+        // Explicit cast from declared float4 to float8 preserves parameter type float4.
+        let cast = conn
+            .prepare_with_types("SELECT $1::double precision", &[700])
+            .unwrap();
+        assert_eq!(crate::TextType::of_parameters(&cast)[0].id.0, 700);
+        let (cast_col, _, _) = crate::TextType::of_column(&cast, 0)
+            .described(cast.connection())
+            .unwrap();
+        assert_eq!(cast_col, 701);
+
+        // Nonexistent OID returns UNDEFINED_OBJECT (42704).
+        let err = conn
+            .prepare_with_types("SELECT $1", &[999_999])
+            .err()
+            .expect("nonexistent OID must fail");
+        assert_eq!(err.sqlstate, super::ERRCODE_UNDEFINED_OBJECT);
     }
 }
