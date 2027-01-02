@@ -412,6 +412,8 @@ SELECT datetime(0, 'unixepoch');
 | `localtime` | Convert from UTC to local time |
 | `utc` | Convert from local time to UTC |
 
+The local time zone is the one that the `TZ` environment variable names, or the time zone of the system when `TZ` is not set. A `TZ` value that names no known time zone gives UTC, as in SQLite.
+
 As in SQLite, for a date before 1970-01-01 or after 2038-01-18 these modifiers use the time zone offset of the same date and time in one of the years 2000 to 2003, chosen so that leap years match.
 
 ```sql

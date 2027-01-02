@@ -9,7 +9,7 @@ use turso_core::types::Value;
 
 // =============================================================================
 // Fast Path Parsing Benchmarks
-// These formats use the optimized custom parser (no chrono overhead)
+// These formats use the optimized custom parser
 // =============================================================================
 
 #[turso_macros::divan_bench]
@@ -70,7 +70,7 @@ fn fast_path_time_with_frac(bencher: Bencher) {
 
 // =============================================================================
 // Slow Path Parsing Benchmarks
-// These formats require chrono's parser (timezone handling)
+// These formats take the slower path that handles time zones
 // =============================================================================
 
 #[turso_macros::divan_bench]
@@ -286,6 +286,15 @@ fn modifier_localtime(bencher: Bencher) {
     let args = [
         Value::build_text("2024-07-21 14:30:45"),
         Value::build_text("localtime"),
+    ];
+    bencher.bench_local(|| black_box(exec_datetime_full(&DefaultClock, black_box(&args))));
+}
+
+#[turso_macros::divan_bench]
+fn modifier_utc(bencher: Bencher) {
+    let args = [
+        Value::build_text("2024-07-21 14:30:45"),
+        Value::build_text("utc"),
     ];
     bencher.bench_local(|| black_box(exec_datetime_full(&DefaultClock, black_box(&args))));
 }
